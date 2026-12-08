@@ -1,0 +1,40 @@
+name: Bangun peta jalan VRP Studio
+
+# Setiap 3 bulan (tanggal 1, pukul 02:00 UTC) dan bisa dijalankan manual dari tab Actions.
+on:
+  schedule:
+    - cron: "0 2 1 */3 *"
+  push:                 # unggahan pertama / perubahan skrip langsung membangun semua pulau
+    branches: [main]
+    paths: ["bangun_peta.py", ".github/workflows/bangun-peta.yml"]
+  workflow_dispatch:
+    inputs:
+      pulau:
+        description: "java | sumatra | nusa-tenggara | sulawesi | kalimantan | maluku | papua | semua"
+        default: "semua"
+
+permissions:
+  contents: write
+
+jobs:
+  bangun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Pasang pustaka
+        run: pip install osmium numpy scipy
+      - name: Bangun file peta
+        run: python bangun_peta.py "${{ github.event.inputs.pulau || 'semua' }}" --out dist_peta
+      - name: Terbitkan sebagai rilis
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="peta-$(date -u +%Y%m%d)"
+          gh release create "$TAG" dist_peta/*.npz dist_peta/peta.json \
+            --title "Peta jalan $(date -u +%Y-%m-%d)" \
+            --notes "Data jalan OpenStreetMap (© kontributor OpenStreetMap, ODbL) via Geofabrik. Dibangun otomatis untuk VRP Studio." \
+            --latest
