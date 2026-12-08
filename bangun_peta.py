@@ -61,6 +61,9 @@ NO_SERVICE = {"parking_aisle", "driveway", "drive-through", "emergency_access"}
 NO_ACCESS = {"no", "private", "agricultural", "forestry", "delivery", "emergency"}
 ONEWAY_IMPLIED = {"motorway", "motorway_link"}
 SIMPLIFY_M = 8.0          # toleransi Douglas-Peucker titik bentuk (meter)
+FERRY_KMH = 15.0          # kapal penyeberangan tanpa tag duration
+FERRY_WAIT_S = 1800.0     # tambahan waktu antre/naik kapal per penyeberangan (detik)
+MIN_COMPONENT = 100       # pulau/jaringan jalan terpisah dengan simpang sebanyak ini atau lebih ikut disimpan
 
 
 def haversine_m(lat1, lon1, lat2, lon2):
@@ -96,6 +99,37 @@ def _speed(tags) -> float | None:
         except ValueError:
             pass
     return v
+
+
+def _duration_s(v) -> float | None:
+    """Tag duration OSM ('1:30', '01:30:00', '45', 'PT1H30M') -> detik."""
+    if not v:
+        return None
+    x = str(v).strip().upper()
+    try:
+        if x.startswith("PT"):
+            import re
+            h = re.search(r"(\d+(?:\.\d+)?)H", x)
+            m = re.search(r"(\d+(?:\.\d+)?)M", x)
+            sec = (float(h.group(1)) if h else 0) * 3600 + (float(m.group(1)) if m else 0) * 60
+            return sec or None
+        parts = [float(t) for t in x.split(":")]
+        if len(parts) == 1:
+            return parts[0] * 60
+        sec = parts[0] * 3600 + parts[1] * 60 + (parts[2] if len(parts) > 2 else 0)
+        return sec or None
+    except ValueError:
+        return None
+
+
+def _ferry(tags) -> bool:
+    """Lintasan kapal penyeberangan yang mengangkut mobil (seperti profil mobil OSRM)."""
+    if tags.get("route") != "ferry":
+        return False
+    for k in ("motor_vehicle", "motorcar"):
+        if tags.get(k) in ("no", "private"):
+            return False
+    return True
 
 
 def _num(v) -> float | None:
@@ -153,7 +187,8 @@ def read_ways(pbf: Path):
     class H(osmium.SimpleHandler):
         def way(self, w):
             tags = w.tags
-            sp = _speed(tags)
+            ferry = _ferry(tags)
+            sp = -1.0 if ferry else _speed(tags)
             if sp is None or len(w.nodes) < 2:
                 return
             try:
@@ -161,6 +196,14 @@ def read_ways(pbf: Path):
                 la = [n.location.lat for n in w.nodes]
                 lo = [n.location.lon for n in w.nodes]
             except osmium.InvalidLocationError:
+                return
+            if ferry:   # kecepatan dari durasi pelayaran bila ada; truk ikut kecuali hgv=no
+                length = float(haversine_m(np.asarray(la[:-1]), np.asarray(lo[:-1]),
+                                           np.asarray(la[1:]), np.asarray(lo[1:])).sum())
+                dur = _duration_s(tags.get("duration"))
+                sp = length / dur * 3.6 if dur and length > 0 else FERRY_KMH
+                sp = min(max(sp, 3.0), 60.0)
+                ways.append((ids, la, lo, -sp, 0, 0.0 if tags.get("hgv") == "no" else -sp))
                 return
             ways.append((ids, la, lo, sp, _oneway(tags), _truck_speed(tags, sp)))
 
@@ -226,8 +269,9 @@ def build_graph(ways, log=print):
             if u == v:
                 continue
             length = float(cum[b] - cum[a])
-            tt = length / (sp / 3.6)
-            tk = length / (tsp / 3.6) if tsp > 0 else 0.0
+            ferry = sp < 0          # kecepatan negatif = kapal penyeberangan (+ waktu antre)
+            tt = length / (abs(sp) / 3.6) + (FERRY_WAIT_S if ferry else 0.0)
+            tk = length / (abs(tsp) / 3.6) + (FERRY_WAIT_S if ferry else 0.0) if tsp != 0 else 0.0
             sl, so = la[a:b + 1], lo[a:b + 1]
             kp = _dp(sl, so, SIMPLIFY_M)[1:-1]
             g = (sl[kp].astype(np.float32), so[kp].astype(np.float32))
@@ -242,17 +286,22 @@ def build_graph(ways, log=print):
     return nlat, nlon, src, dst, dl, tl, ttl, geo
 
 
-def largest_component(n, src, dst):
+def main_components(n, src, dst, min_size: int = MIN_COMPONENT, log=print):
+    """Simpang di komponen terhubung kuat yang cukup besar: jaringan utama tiap pulau (bukan hanya yang terbesar),
+    supaya pulau-pulau di satu wilayah (mis. Bali, Lombok, Flores) semuanya ikut. Antar pulau tanpa kapal
+    penyeberangan di OSM tidak terhubung; aplikasi melaporkannya sebagai tidak terjangkau."""
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import connected_components
     g = csr_matrix((np.ones(len(src)), (src, dst)), shape=(n, n))
     k, lab = connected_components(g, directed=True, connection="strong")
-    best = np.bincount(lab).argmax()
-    return lab == best
+    size = np.bincount(lab)
+    big = size >= min(min_size, int(size.max()))
+    log(f"  {int(big.sum())} jaringan jalan disimpan (>= {min_size} simpang); terbesar {int(size.max()):,} simpang")
+    return big[lab]
 
 
 def to_csr(nlat, nlon, src, dst, dl, tl, ttl, geo, log=print):
-    keep = largest_component(len(nlat), src, dst)
+    keep = main_components(len(nlat), src, dst, log=log)
     newid = -np.ones(len(nlat), np.int64)
     newid[keep] = np.arange(int(keep.sum()))
     ok = keep[src] & keep[dst]
@@ -281,7 +330,7 @@ def to_csr(nlat, nlon, src, dst, dl, tl, ttl, geo, log=print):
     gptr = np.concatenate([[0], np.cumsum(gl)])
     glat = np.concatenate([g[0] for g in geo]) if geo else np.zeros(0, np.float32)
     glon = np.concatenate([g[1] for g in geo]) if geo else np.zeros(0, np.float32)
-    log(f"  komponen terbesar: {n:,} simpang ({n / max(1, len(nlat)):.0%}), {len(src):,} sisi, {len(glat):,} titik bentuk")
+    log(f"  disimpan: {n:,} simpang ({n / max(1, len(nlat)):.0%}), {len(src):,} sisi, {len(glat):,} titik bentuk")
     return dict(lat=lat.astype(np.float32), lon=lon.astype(np.float32), indptr=indptr.astype(np.int32),
                 idx=dst.astype(np.int32), d=dl.astype(np.float32), t=tl.astype(np.float32), tt=ttl.astype(np.float32),
                 gptr=gptr, glat=glat.astype(np.float32), glon=glon.astype(np.float32))

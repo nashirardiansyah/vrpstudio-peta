@@ -33,7 +33,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="peta-$(date -u +%Y%m%d)"
+          TAG="peta-$(date -u +%Y%m%d-%H%M)"
           gh release create "$TAG" dist_peta/*.npz dist_peta/peta.json \
             --title "Peta jalan $(date -u +%Y-%m-%d)" \
             --notes "Data jalan OpenStreetMap (© kontributor OpenStreetMap, ODbL) via Geofabrik. Dibangun otomatis untuk VRP Studio." \

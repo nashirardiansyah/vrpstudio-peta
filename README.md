@@ -22,3 +22,11 @@ ditandatangani. VRP Studio 0.43+ menawarkan unduhan peta saat dibutuhkan dan mem
 
 ## Lisensi data
 Data peta © kontributor OpenStreetMap, tersedia di bawah Open Database License (ODbL).
+
+## Pulau dan kapal penyeberangan
+
+Setiap wilayah menyimpan semua jaringan jalan yang cukup besar (≥ 100 simpang), bukan hanya yang terbesar, sehingga
+misalnya Bali, Lombok, Sumbawa, Flores, Sumba, dan Timor semuanya ada di peta *Bali & Nusa Tenggara*. Lintasan kapal
+penyeberangan OpenStreetMap (`route=ferry`, kecuali `motor_vehicle=no`) ikut sebagai jalan: waktunya dari tag `duration`
+bila ada (atau 15 km/jam) ditambah 30 menit antre/naik kapal; truk ikut kecuali `hgv=no`. Pulau yang tidak terhubung
+kapal di OSM dilaporkan aplikasi sebagai tidak terjangkau.
